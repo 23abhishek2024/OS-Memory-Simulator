@@ -13,9 +13,10 @@ A clean, high-performance **Virtual Memory Simulator & Page Replacement Engine**
 - **Demand Paging & Page Fault Handling**: Simulates the MMU interrupt cycle, page table updates, frame allocation, and simulated swap disk latency.
 - **Address Translation Pipeline**: Translates Virtual Address $(\text{VPN} + \text{Offset})$ to Physical Address $(\text{PFN} + \text{Offset})$ with TLB caching.
 - **$O(1)$ LRU & LFU Implementations**: Uses a custom **Doubly Linked List** and **Hash Maps** for constant-time $O(1)$ access, promotion, and eviction.
-- **Bélády's Anomaly Verification**: Empirically proves that increasing FIFO frames from 3 to 4 causes page faults to **increase from 9 to 10**, while mathematically verifying that Stack Algorithms (**LRU & Optimal**) remain immune.
-- **Comprehensive Benchmarks**: Evaluates **6 algorithms — FIFO, LIFO, LRU, LFU, MFU, and Optimal** — across memory workloads.
-- **Dual Interface**: Interactive terminal CLI (with live ASCII memory frame state tables) and a clean web dashboard (`web/index.html`) that runs the same replacement rules live in the browser (step-by-step simulator, Bélády chart and 6-algorithm benchmark).
+- **Clock (Second Chance)**: The reference-bit approximation of LRU that real operating systems use.
+- **Bélády's Anomaly Verification**: Shows that increasing FIFO frames from 3 to 4 makes page faults **increase from 9 to 10**, and checks in code that LRU and Optimal (stack algorithms) never get worse — on the classic string and on 200 random strings.
+- **Comprehensive Benchmarks**: Evaluates **7 algorithms — FIFO, LIFO, LRU, LFU, MFU, Optimal and Clock** — on the same reference string.
+- **Dual Interface**: Interactive terminal CLI (with live ASCII memory frame state tables) and a clean web dashboard (`web/index.html`) that runs the same replacement rules live in the browser (step-by-step simulator, Bélády chart and 7-algorithm benchmark). `web/parity.test.js` checks that the dashboard gives the same answers as the C++ tests.
 
 ---
 
@@ -38,8 +39,9 @@ A clean, high-performance **Virtual Memory Simulator & Page Replacement Engine**
 | **LIFO** | $O(1)$ | $O(1)$ | $O(F)$ | Doubly Linked List used as a stack; evicts the most recently loaded page. |
 | **LRU** | **$O(1)$** | **$O(1)$** | $O(F)$ | Custom Doubly Linked List + Hash Map; evicts least recently accessed page. |
 | **LFU** | **$O(1)$** | **$O(1)$** | $O(F)$ | Frequency buckets + Doubly Linked List; evicts least frequently referenced page. |
-| **MFU** | $O(F)$ | $O(F)$ | $O(F)$ | Evicts most frequently used page under high memory utilization. |
-| **Optimal (OPT)** | $O(1)$ | $O(N \cdot F)$ | $O(F)$ | Bélády's MIN lookahead; establishes the theoretical minimum page faults. |
+| **MFU** | $O(1)$ | $O(F)$ | $O(F)$ | Evicts the most frequently used page (tie: least recently used). |
+| **Optimal (OPT)** | $O(1)$ | $O(F)$ | $O(N + F)$ | Next uses precomputed in one $O(N)$ backward pass; evicts the page used farthest in the future (theoretical minimum). |
+| **Clock** | $O(1)$ | $O(F)$ worst | $O(F)$ | Second chance: skips frames whose reference bit is set. |
 
 ---
 
@@ -69,18 +71,19 @@ os_project/
 │
 ├── include/
 │   ├── DoublyLinkedList.hpp    # Handcrafted O(1) Doubly Linked List template
-│   ├── PageReplacement.hpp     # Base class & algorithms (FIFO, LIFO, LRU, LFU, MFU, Optimal)
+│   ├── PageReplacement.hpp     # Base class & algorithms (FIFO, LIFO, LRU, LFU, MFU, Optimal, Clock)
 │   └── VirtualMemory.hpp       # Demand Paging, Page Table, TLB & Belady's Anomaly
 │
 ├── src/
-│   ├── PageReplacement.cpp     # Implementation of all 6 replacement algorithms
+│   ├── PageReplacement.cpp     # Implementation of all 7 replacement algorithms
 │   ├── VirtualMemory.cpp       # Implementation of Virtual Memory & Belady Anomaly
 │   └── main.cpp                # Interactive CLI menu & benchmark comparisons
 │
 ├── web/                        # Web Visualizer Dashboard
 │   ├── index.html              # Clean HTML
 │   ├── style.css               # Styling & frame animations
-│   └── app.js                  # Simulation & canvas chart logic
+│   ├── app.js                  # Simulation & canvas chart logic
+│   └── parity.test.js          # Node check: dashboard answers = C++ answers
 │
 ├── build.ps1                   # Build script
 ├── Makefile                    # Cross-platform build file
@@ -106,11 +109,19 @@ g++ -std=c++14 -O2 -Iinclude src/PageReplacement.cpp src/VirtualMemory.cpp src/m
 .\vmem_simulator.exe
 
 # Or run automated tests / verification directly:
-.\vmem_simulator.exe --test      # Runs built-in test suite
+.\vmem_simulator.exe --test      # Runs the 13 built-in tests (exit code 1 if any fail)
 .\vmem_simulator.exe --belady    # Runs Bélády's anomaly verification
 .\vmem_simulator.exe --benchmark # Runs benchmark comparison
 .\vmem_simulator.exe --demo      # Runs full tour
 ```
+
+---
+
+### 3. Tests
+
+- `--test` runs 13 checks: the linked list, textbook fault counts for all 7 algorithms (OPT 9, LFU 11, LRU 12, LIFO 12, MFU 12, Clock 14, FIFO 15), LIFO/LFU/MFU/Clock victim choice, dirty write-backs, Bélády's anomaly, the stack property on 200 random strings, fast Optimal against a brute-force Optimal, address translation, Optimal inside the engine, and rejecting 0 frames.
+- `node web/parity.test.js` checks the web dashboard against the same answers.
+- GitHub Actions (`.github/workflows/ci.yml`) builds with `-Wall -Wextra -Werror`, runs the tests (also with AddressSanitizer/UBSan) and the web check on every push and pull request.
 
 ---
 

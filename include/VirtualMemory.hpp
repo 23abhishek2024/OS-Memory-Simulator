@@ -77,9 +77,12 @@ private:
     std::vector<TranslationTrace> history;
     size_t hits;
     size_t faults;
+    size_t step; // index of the current access, so Optimal can look ahead
 
 public:
     VirtualMemoryEngine(size_t frames, std::unique_ptr<PageReplacementAlgorithm> algo, uint32_t pgSize = 4096);
+    // Optional: the addresses that will be accessed, in order. Only Optimal uses it.
+    void setFutureAccesses(const std::vector<std::pair<VirtualAddress, AccessType>>& accesses);
     TranslationTrace accessMemory(VirtualAddress vaddr, AccessType type = AccessType::READ);
     const std::vector<TranslationTrace>& getHistory() const { return history; }
     void reset();
@@ -94,12 +97,17 @@ struct BeladyResult {
     size_t anomalyToFrames = 0;
     size_t anomalyFromFaults = 0;
     size_t anomalyToFaults = 0;
+    bool lruNeverIncreases = true; // checked in code, not assumed
+    bool optNeverIncreases = true;
 };
 
 class BeladyAnomalyDetector {
 public:
     static BeladyResult verify(const std::vector<MemoryReference>& refs, size_t minF = 2, size_t maxF = 6);
     static std::vector<MemoryReference> getCanonicalString();
+    // Runs LRU and OPT on `trials` random strings for 1..maxFrames frames and
+    // returns true if their faults never go up when a frame is added.
+    static bool stackPropertyHolds(size_t trials = 200, size_t maxFrames = 7, unsigned seed = 42);
 };
 
 } // namespace vmem

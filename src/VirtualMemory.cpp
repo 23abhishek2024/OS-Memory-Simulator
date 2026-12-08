@@ -1,5 +1,6 @@
 #include "VirtualMemory.hpp"
 #include <limits>
+#include <random>
 
 namespace vmem {
 
@@ -109,14 +110,25 @@ void TLB::flush() {
 VirtualMemoryEngine::VirtualMemoryEngine(size_t frames,
                                          std::unique_ptr<PageReplacementAlgorithm> algo,
                                          uint32_t pgSize)
-    : pageSize(pgSize), frameCount(frames), policy(std::move(algo)), tlb(4), hits(0), faults(0) {}
+    : pageSize(pgSize), frameCount(frames), policy(std::move(algo)), tlb(4), hits(0), faults(0), step(0) {
+    if (!policy) throw std::invalid_argument("VirtualMemoryEngine needs a replacement policy");
+}
+
+void VirtualMemoryEngine::setFutureAccesses(const std::vector<std::pair<VirtualAddress, AccessType>>& accesses) {
+    std::vector<MemoryReference> refs;
+    refs.reserve(accesses.size());
+    for (const auto& a : accesses) refs.emplace_back(a.first / pageSize, a.second);
+    policy->setFutureReferences(refs);
+    step = 0;
+}
 
 void VirtualMemoryEngine::reset() {
-    if (policy) policy->reset();
+    policy->reset();
     pageTable.reset();
     tlb.flush();
     history.clear();
     hits = faults = 0;
+    step = 0;
 }
 
 TranslationTrace VirtualMemoryEngine::accessMemory(VirtualAddress vaddr, AccessType type) {
@@ -131,13 +143,17 @@ TranslationTrace VirtualMemoryEngine::accessMemory(VirtualAddress vaddr, AccessT
     trace.dirtyWriteback = false;
     trace.latencyNs = 10.0; // TLB check
 
+    // The policy hears about every access (TLB hit, page-table hit or fault),
+    // so LRU/LFU see the true order and Optimal knows where it is in the future list.
+    policy->setCurrentStep(step++);
+
     FrameNumber pfn = 0;
     if (tlb.lookup(trace.vpn, pfn)) {
         trace.tlbHit = true;
         trace.pfn = pfn;
         trace.latencyNs += 100.0; // RAM access
         ++hits;
-        if (policy) policy->access(trace.vpn, type);
+        policy->access(trace.vpn, type);
     } else {
         trace.latencyNs += 100.0; // Page table lookup
         if (pageTable.isPresent(trace.vpn)) {
@@ -146,7 +162,7 @@ TranslationTrace VirtualMemoryEngine::accessMemory(VirtualAddress vaddr, AccessT
             trace.pfn = pfn;
             trace.latencyNs += 100.0;
             ++hits;
-            if (policy) policy->access(trace.vpn, type);
+            policy->access(trace.vpn, type);
             tlb.insert(trace.vpn, pfn, (type == AccessType::WRITE));
         } else {
             // PAGE FAULT
@@ -220,7 +236,32 @@ BeladyResult BeladyAnomalyDetector::verify(const std::vector<MemoryReference>& r
             break;
         }
     }
+    for (size_t i = 1; i < result.lruFaults.size(); ++i) {
+        if (result.lruFaults[i].second > result.lruFaults[i - 1].second) result.lruNeverIncreases = false;
+        if (result.optFaults[i].second > result.optFaults[i - 1].second) result.optNeverIncreases = false;
+    }
     return result;
+}
+
+bool BeladyAnomalyDetector::stackPropertyHolds(size_t trials, size_t maxFrames, unsigned seed) {
+    std::mt19937 rng(seed);                                 // fixed seed -> same result every run
+    std::uniform_int_distribution<int> pageDist(0, 7);     // 8 distinct pages
+    std::uniform_int_distribution<int> lenDist(10, 40);
+    for (size_t t = 0; t < trials; ++t) {
+        std::vector<MemoryReference> refs;
+        int len = lenDist(rng);
+        for (int i = 0; i < len; ++i) refs.emplace_back(static_cast<PageNumber>(pageDist(rng)));
+        size_t prevLru = std::numeric_limits<size_t>::max();
+        size_t prevOpt = std::numeric_limits<size_t>::max();
+        for (size_t f = 1; f <= maxFrames; ++f) {
+            LRUReplacement lru(f); lru.runSimulation(refs);
+            OptimalReplacement opt(f); opt.runSimulation(refs);
+            if (lru.getMetrics().pageFaults > prevLru || opt.getMetrics().pageFaults > prevOpt) return false;
+            prevLru = lru.getMetrics().pageFaults;
+            prevOpt = opt.getMetrics().pageFaults;
+        }
+    }
+    return true;
 }
 
 } // namespace vmem

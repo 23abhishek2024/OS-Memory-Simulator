@@ -9,6 +9,8 @@
 #include <memory>
 #include <limits>
 #include <iomanip>
+#include <stdexcept>
+#include <cstdint>
 
 namespace vmem {
 
@@ -71,6 +73,24 @@ protected:
     AlgorithmMetrics metrics;
     std::vector<MemoryReference> futureReferences;
     size_t currentStep;
+    bool recordFrames;                   // copy the frame list into each result only when a trace is wanted
+    std::vector<FrameNumber> freeFrames; // empty frames; back() is the lowest-numbered one -> O(1) to take
+
+    void resetFreeFrames() {
+        freeFrames.clear();
+        for (size_t f = frameCapacity; f > 0; --f) freeFrames.push_back(static_cast<FrameNumber>(f - 1));
+    }
+    bool hasFreeFrame() const { return !freeFrames.empty(); }
+    FrameNumber takeFreeFrame() {
+        FrameNumber f = freeFrames.back();
+        freeFrames.pop_back();
+        return f;
+    }
+    void resetMetrics(const std::string& name) {
+        metrics = AlgorithmMetrics();
+        metrics.algorithmName = name;
+        metrics.frameCount = frameCapacity;
+    }
 
 public:
     PageReplacementAlgorithm(size_t frames, const std::string& name);
@@ -81,10 +101,13 @@ public:
     virtual std::string getName() const = 0;
     virtual std::vector<int> getFramesState() const = 0;
 
-    void setFutureReferences(const std::vector<MemoryReference>& refs) {
+    // Optimal overrides this to precompute next uses
+    virtual void setFutureReferences(const std::vector<MemoryReference>& refs) {
         futureReferences = refs;
         currentStep = 0;
     }
+    // Used by VirtualMemoryEngine, which calls access() one address at a time
+    void setCurrentStep(size_t step) { currentStep = step; }
 
     void runSimulation(const std::vector<MemoryReference>& references,
                        std::vector<AccessResult>* traceLog = nullptr);
@@ -183,18 +206,47 @@ public:
 };
 
 // 6. Optimal (Bélády's Optimal / MIN)
+//    Next uses are precomputed in one backward pass (O(N)), so choosing a
+//    victim is an O(F) scan of the frames instead of an O(N * F) look-ahead.
 class OptimalReplacement : public PageReplacementAlgorithm {
+public:
+    static constexpr size_t NEVER = std::numeric_limits<size_t>::max();
+
+private:
+    std::unordered_map<PageNumber, FrameNumber> resident;
+    std::unordered_map<PageNumber, size_t> nextUseOf; // resident page -> index of its next use (or NEVER)
+    std::vector<size_t> nextUseAt;                    // nextUseAt[i] = next index after i with the same page
+    std::vector<int> frames;
+    std::vector<bool> frameDirty;
+    size_t findNextUse(PageNumber page, size_t fromIndex) const; // fallback when steps don't line up
+    size_t nextUseAfterCurrent(PageNumber page) const;
+
+public:
+    explicit OptimalReplacement(size_t frameCount);
+    void setFutureReferences(const std::vector<MemoryReference>& refs) override;
+    AccessResult access(PageNumber page, AccessType type = AccessType::READ) override;
+    void reset() override;
+    std::string getName() const override { return "Optimal (OPT)"; }
+    std::vector<int> getFramesState() const override { return frames; }
+};
+
+// 7. Clock (Second Chance) - the LRU approximation real operating systems use
+//    Frames form a circle with a "hand". Every access sets the frame's reference
+//    bit. On a fault the hand skips (and clears) frames whose bit is set, and
+//    evicts the first frame whose bit is 0.
+class ClockReplacement : public PageReplacementAlgorithm {
 private:
     std::unordered_map<PageNumber, FrameNumber> resident;
     std::vector<int> frames;
     std::vector<bool> frameDirty;
-    size_t findNextUse(PageNumber page, size_t fromIndex) const;
+    std::vector<bool> refBit;
+    size_t hand;
 
 public:
-    explicit OptimalReplacement(size_t frameCount);
+    explicit ClockReplacement(size_t frameCount);
     AccessResult access(PageNumber page, AccessType type = AccessType::READ) override;
     void reset() override;
-    std::string getName() const override { return "Optimal (OPT)"; }
+    std::string getName() const override { return "Clock"; }
     std::vector<int> getFramesState() const override { return frames; }
 };
 
