@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build (warnings are errors)
+        run: g++ -std=c++14 -O2 -Wall -Wextra -Werror -Iinclude src/PageReplacement.cpp src/VirtualMemory.cpp src/main.cpp -o vmem_simulator
+
+      - name: Unit tests
+        run: ./vmem_simulator --test
+
+      - name: Tests with sanitizers and NDEBUG (CHECK still runs)
+        run: |
+          g++ -std=c++14 -O1 -g -fsanitize=address,undefined -DNDEBUG -Iinclude src/*.cpp -o vmem_asan
+          ./vmem_asan --test
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Web dashboard gives the same answers as the C++
+        run: node web/parity.test.js
