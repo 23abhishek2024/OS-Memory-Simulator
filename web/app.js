@@ -27,7 +27,7 @@ function loadPreset() {
 // Simulation core: the same replacement rules as the C++ engine
 // (src/PageReplacement.cpp), so dashboard numbers match the CLI.
 // ─────────────────────────────────────────────────────────────
-const ALGORITHMS = ['OPT', 'LRU', 'LFU', 'FIFO', 'LIFO', 'MFU'];
+const ALGORITHMS = ['OPT', 'LRU', 'CLOCK', 'LFU', 'FIFO', 'LIFO', 'MFU'];
 
 const ALGO_INFO = {
   FIFO: { name: 'FIFO (First-In, First-Out)', desc: 'Evicts the page loaded earliest. Simple queue; can show Bélády’s anomaly.' },
@@ -35,7 +35,8 @@ const ALGO_INFO = {
   LRU: { name: 'LRU (Least Recently Used)', desc: 'Evicts the page unused for the longest time. O(1) with a doubly linked list + hash map.' },
   LFU: { name: 'LFU (Least Frequently Used)', desc: 'Evicts the page with the fewest references. O(1) with frequency buckets.' },
   MFU: { name: 'MFU (Most Frequently Used)', desc: 'Evicts the page with the most references. O(F) scan of resident pages.' },
-  OPT: { name: 'Optimal (OPT)', desc: 'Evicts the page used farthest in the future. Theoretical minimum; needs future knowledge.' }
+  OPT: { name: 'Optimal (OPT)', desc: 'Evicts the page used farthest in the future. Theoretical minimum; needs future knowledge.' },
+  CLOCK: { name: 'Clock (Second Chance)', desc: 'FIFO that skips pages used since the last sweep (reference bit). The LRU approximation real OSes use.' }
 };
 
 function createAlgoState(algo, frameCount) {
@@ -47,6 +48,8 @@ function createAlgoState(algo, frameCount) {
     freq: {},      // page -> reference count while resident (LFU / MFU)
     freqSince: {}, // page -> time it reached its current count (LFU tie-break, like the C++ buckets)
     lastUsed: {},  // page -> last access time (MFU tie-break)
+    refBit: new Array(frameCount).fill(false), // Clock: reference bit per frame
+    hand: 0,       // Clock: next frame the hand looks at
     clock: 0
   };
 }
@@ -57,6 +60,17 @@ function chooseVictim(st, refs, index) {
   if (st.algo === 'FIFO') return st.loadOrder[0];
   if (st.algo === 'LIFO') return st.loadOrder[st.loadOrder.length - 1];
   if (st.algo === 'LRU') return st.recency[st.recency.length - 1];
+
+  if (st.algo === 'CLOCK') {
+    // Skip (and clear) frames whose reference bit is set; evict the first with bit 0
+    while (st.refBit[st.hand]) {
+      st.refBit[st.hand] = false;
+      st.hand = (st.hand + 1) % st.frames.length;
+    }
+    const victim = st.frames[st.hand];
+    st.hand = (st.hand + 1) % st.frames.length; // next sweep starts after the new page
+    return victim;
+  }
 
   if (st.algo === 'LFU') {
     // Lowest count; tie -> the page that reached that count first
@@ -100,6 +114,7 @@ function accessPage(st, page, refs, index) {
   st.clock++;
 
   if (st.frames.includes(page)) {
+    st.refBit[st.frames.indexOf(page)] = true;
     st.recency = [page, ...st.recency.filter(p => p !== page)];
     st.freq[page]++;
     st.freqSince[page] = st.clock;
@@ -120,6 +135,7 @@ function accessPage(st, page, refs, index) {
   }
 
   st.frames[target] = page;
+  st.refBit[target] = true;
   st.loadOrder.push(page);
   st.recency.unshift(page);
   st.freq[page] = 1;
@@ -426,7 +442,7 @@ function renderBeladyChart() {
 }
 
 // ─────────────────────────────────────────────────────────────
-// Benchmark (Tab 3): all 6 algorithms, computed live on the
+// Benchmark (Tab 3): all 7 algorithms, computed live on the
 // reference string and frame count from the Simulator tab
 // ─────────────────────────────────────────────────────────────
 function renderBenchmarkComparison() {
@@ -438,7 +454,7 @@ function renderBenchmarkComparison() {
 
   const subtitle = document.getElementById('benchmark-subtitle');
   if (subtitle) {
-    subtitle.textContent = `All 6 algorithms on your current reference string (${refs.length} references) with ${frameCount} frames, sorted by fewest page faults.`;
+    subtitle.textContent = `All 7 algorithms on your current reference string (${refs.length} references) with ${frameCount} frames, sorted by fewest page faults.`;
   }
 
   if (refs.length === 0) {
@@ -476,10 +492,16 @@ function renderBenchmarkComparison() {
   });
 }
 
-// Initialize on load
-window.addEventListener('DOMContentLoaded', () => {
-  resetSimulation();
-  renderBeladyChart();
-  renderBenchmarkComparison();
-  drawDonutChart();
-});
+// Initialize on load (in a browser). In Node, export the simulation core so
+// web/parity.test.js can check it against the same answers as the C++ tests.
+if (typeof window !== 'undefined') {
+  window.addEventListener('DOMContentLoaded', () => {
+    resetSimulation();
+    renderBeladyChart();
+    renderBenchmarkComparison();
+    drawDonutChart();
+  });
+}
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = { simulate, accessPage, createAlgoState, ALGORITHMS };
+}

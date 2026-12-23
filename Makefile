@@ -1,5 +1,5 @@
 CXX = g++
-CXXFLAGS = -std=c++14 -O2 -Iinclude
+CXXFLAGS = -std=c++14 -O2 -Wall -Wextra -Iinclude
 
 SRCS = src/PageReplacement.cpp src/VirtualMemory.cpp src/main.cpp
 TARGET = vmem_simulator.exe
@@ -11,6 +11,9 @@ $(TARGET): $(SRCS)
 
 test: $(TARGET)
 	./$(TARGET) --test
+
+webtest:
+	node web/parity.test.js
 
 benchmark: $(TARGET)
 	./$(TARGET) --benchmark
